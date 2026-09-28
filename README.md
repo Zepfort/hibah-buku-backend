@@ -1,58 +1,172 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Hibah Buku — Backend API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+REST API untuk **Sistem Penulisan Hibah Buku**: platform yang mengotomatisasi alur kerja hibah naskah buku — dari form kesediaan penulis, validasi kontrak, upload naskah, review, pra-cetak, sampai siap cetak.
 
-## About Laravel
+Dikembangkan sebagai proyek PBL mata kuliah *Perancangan dan Pengembangan Service API* (4 kelompok, satu repository, branch per kelompok). Frontend: SvelteKit (`hibah-buku-frontend`).
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## Tech Stack
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+| Komponen | Teknologi |
+|---|---|
+| Framework | Laravel 13.7 (PHP ^8.3) |
+| Auth | JWT (`php-open-source-saver/jwt-auth` ^2.9) |
+| Database | MySQL (Eloquent ORM, migration) |
+| Mail | Laravel Mail (16 mailable, template Blade di `resources/views/emails/`) |
+| Background | Queue database + scheduler (`SendDeadlineReminders`, `SendDraftUploadReminders`) |
+| Test | Pest 4 + plugin Laravel |
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Role & Alur Bisnis
 
-## Learning Laravel
+4 role: **admin**, **penulis**, **reviewer**, **penerbit**.
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```
+kesediaan (publik) → admin approve → akun penulis dibuat + kredensial via email
+  → penulis upload kontrak PDF → admin validasi (deadline draft H+7)
+  → penulis upload draft → admin plotting reviewer → reviewer menilai (rubrik)
+  → penulis revisi → pra-cetak → penerbit approved/revised → siap cetak
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Status utama: `registered → account_created → contract_uploaded → contract_validated → initial_draft_uploaded → reviewer_assigned → under_review → review_completed → revision_uploaded → preprint → ready_to_print`. Dicatat di `status_logs`.
 
-## Contributing
+## Struktur Proyek
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+```
+app/
+├── Http/
+│   ├── Controllers/Api/   # 16 controller (lihat tabel endpoint)
+│   ├── Middleware/CheckRole.php   # proteksi role via JWT (alias `role`)
+│   └── Resources/         # User, WillingnessForm, Contract, Manuscript, AuthorDocument (+ Collection, HATEOAS _links)
+├── Models/                # 21 model Eloquent
+├── Services/NotificationService.php  # pengiriman email + pencatatan notification_logs
+├── Mail/                  # 16 mailable
+├── Helpers/ApiResponse.php  # response seragam {status, message, data[, errors]}
+└── Console/Commands/      # SendDeadlineReminders (H-3/H-2/H-1), SendDraftUploadReminders
+database/
+├── migrations/            # 25 migration
+└── seeders/               # RoleAndAdminSeeder, ReviewerModuleSeeder, PublisherSeeder
+routes/api.php             # seluruh endpoint (grup per role)
+```
 
-## Code of Conduct
+## Endpoint API
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Base URL: `{APP_URL}/api`. Response seragam: `success → {status, message, data}`, `error → {status, message, data: null, errors?}`.
 
-## Security Vulnerabilities
+### Publik
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+| Method | Endpoint | Fungsi |
+|---|---|---|
+| POST | `/auth/login` | Login,返回 JWT + user + expiry (tolak 403 jika akun nonaktif) |
+| POST | `/auth/register-willingness` | Submit form kesediaan (penulis utama + co-author 1 wajib, 2–4 opsional; `book_type`: `bukuajar`/`bukureferensi`) |
 
-## License
+### Terautentikasi (`auth:api`)
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+| Method | Endpoint | Fungsi |
+|---|---|---|
+| POST | `/auth/logout` | Invalidate token |
+| GET | `/auth/me` | Profil user login |
+
+### Admin (`role:admin`)
+
+| Method | Endpoint | Fungsi |
+|---|---|---|
+| GET | `/dashboard`, `/dashboard/activities`, `/admin/tasks` | Ringkasan statistik + aktivitas + tugas |
+| GET | `/willingness-forms`, `/willingness-forms/{id}` | Daftar (filter status, search, paginate 10) + detail |
+| PATCH | `/willingness-forms/{id}/approve` | Setuju → **buat User + Author dalam DB transaction**, kirim kredensial via email |
+| PATCH | `/willingness-forms/{id}/reject` | Tolak + alasan + email notifikasi |
+| GET/POST | `/users`, GET/PATCH/DELETE `/users/{id}` | CRUD reviewer/penerbit/admin (filter role, search, `include_deleted`; hapus = `inactive` + soft delete) |
+| GET | `/contracts`, `/contracts/{id}`, `/contracts/{id}/preview`, `/contracts/{id}/download` | Daftar + detail + preview inline PDF + download |
+| PATCH | `/contracts/{id}/validate` | Valid → `contract_validated`, set `draft_deadline` H+7, email ke penulis |
+| PATCH | `/contracts/{id}/reject` | Tolak (alasan wajib min 5 char) + email |
+| GET/POST | `/assignments`, POST `/assignments/{id}/notify` | Plotting reviewer + notifikasi tugas |
+| GET | `/reviewers`, `/rubrics` | Daftar reviewer + rubrik penilaian |
+
+### Penulis (`role:penulis`)
+
+| Method | Endpoint | Fungsi |
+|---|---|---|
+| GET/POST | `/contracts/me`, `/contracts` | Lihat + upload kontrak (PDF, maks 5 MB) |
+| GET | `/manuscripts/dashboard`, `/manuscripts/me`, `/manuscripts/me/review-results`, `/manuscripts/{id}/status` | Dashboard, daftar naskah, hasil review, status |
+| POST | `/manuscripts/upload-draft`, `/manuscripts/{id}/upload-revision` | Upload draft awal + revisi |
+| GET/POST/DELETE | `/manuscripts/me/documents[...]` | Dokumen administrasi |
+
+### Reviewer (`role:reviewer,admin`)
+
+| Method | Endpoint | Fungsi |
+|---|---|---|
+| GET | `/reviewers/{reviewer}/assignments` | Daftar naskah yang ditugaskan ke reviewer |
+| GET | `/assignments/{assignment}` | Detail penugasan |
+| GET | `/assignments/{assignment}/preview` | Preview file naskah |
+| POST | `/assignments/{assignment}/reviews` | Submit nilai + catatan review |
+| GET | `/assignments/{assignment}/results` | Hasil review |
+| GET | `/rubrics` | Daftar rubrik penilaian |
+
+### Penerbit (`role:penerbit`)
+
+| Method | Endpoint | Fungsi |
+|---|---|---|
+| GET | `/publisher/dashboard` | Dashboard penerbit |
+| GET | `/publisher/manuscripts` | Daftar naskah masuk pra-cetak |
+| GET | `/publisher/manuscripts/{id}` | Detail pemeriksaan naskah |
+| POST | `/publisher/manuscripts/{id}/decision` | Keputusan `approved`/`revised` |
+
+### Akses naskah bersama (`role:penulis,penerbit,admin`)
+
+| Method | Endpoint | Fungsi |
+|---|---|---|
+| GET | `/manuscripts/{manuscript}` | Detail naskah |
+| GET | `/manuscripts/{manuscript}/download` | Download file naskah |
+
+### Notifikasi
+
+| Method | Endpoint | Fungsi |
+|---|---|---|
+| GET/POST/PUT | `/notification-templates[/{id}]` | Kelola template email |
+| GET/DELETE | `/notification-logs[/{id}]`, `GET /notification-logs/summary` | Log pengiriman email + ringkasan |
+
+## Model & Relasi Inti
+
+- `Role ← User → Author` (satu user penulis punya satu author)
+- `WillingnessForm`: status `pending|approved|rejected` (+ `rejection_reason`, `admin_notes`)
+- `Contract → Author`: status `contract_uploaded|contract_validated|contract_rejected` (+ `validated_by/at`, `draft_deadline`, soft delete)
+- `Manuscript → User/Author` + `ManuscriptFile` + `BookMetadata` + `AuthorDocument`
+- Review: `Reviewer → ReviewerAssignment → ReviewScore` (+ `ReviewRubric`)
+- Penerbit: `PublisherCheck` + `PublisherDecision` per manuscript
+- Notifikasi: `NotificationTemplate` + `NotificationLog`; reminder: `Deadline` + `ReminderLog`
+- Audit: `StatusLog`, `RevokedToken`
+
+Seeder bawaan: `RoleAndAdminSeeder` (4 role + `SuperAdmin / admin@hibahbuku.ac.id / password123`), `ReviewerModuleSeeder`, `PublisherSeeder`.
+
+## Keputusan Desain Penting
+
+- **Kontrak tidak digenerate sistem** (plotting aslinya optional) — penulis upload PDF sendiri, admin validasi. Penyederhanaan atas arahan dosen agar proyek cepat selesai.
+- **Approve kesediaan tidak ada di plotting awal** — tambahan implementasi: admin approve/reject willingness-form, approve otomatis membuat akun.
+- **Validasi kontrak memicu deadline draft** H+7 sebagai handoff ke modul naskah.
+- **Akun penulis hanya lahir dari approve willingness-form** — endpoint `POST /users` hanya untuk role reviewer/penerbit/admin.
+
+## Setup Lokal
+
+```bash
+cp .env.example .env
+composer install
+php artisan key:generate
+# sesuaikan DB_* di .env (default: mysql, database hibah_buku_backend)
+php artisan migrate --seed
+php artisan serve
+```
+
+Antrian email & scheduler (opsional, untuk reminder):
+
+```bash
+php artisan queue:listen --tries=1
+php artisan schedule:run
+```
+
+## Testing
+
+```bash
+php artisan test
+```
+
+## Lisensi
+
+MIT (kerangka Laravel). Kode aplikasi proyek PBL — lihat riwayat git per branch kelompok untuk atribusi kontribusi.
